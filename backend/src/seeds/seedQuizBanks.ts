@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { QuizBankModel } from "../models/quizBank.model.js";
 import { QuizQuestionModel } from "../models/quizQuestion.model.js";
 import { logger } from "../utils/logger.js";
@@ -491,6 +492,102 @@ export const CANONICAL_QUIZ_BANKS: SeedQuizBankData[] = [
   },
 ];
 
+const grafanaLokiQuiz: SeedQuizBankData = {
+  slug: "p3-w7-d4-quiz",
+  title: "Daily Quiz: Grafana + Loki",
+  description: "Practice querying, exploring, and managing centralized logs.",
+  tier: "daily",
+  canonicalId: "p3-w7-d4",
+  phaseNumber: 3,
+  durationMinutes: 10,
+  passThresholdPercentage: 75,
+  questions: [
+    {
+      questionText: "Which part of a Loki log entry helps Loki select streams before it scans log lines?",
+      options: ["The full message text", "The stream labels", "The JSON fields parsed at query time", "The Grafana panel title"],
+      correctOptionIndex: 1,
+      explanation: "Loki indexes stream labels. LogQL can then filter the contents of lines in the selected streams.",
+      difficulty: "beginner",
+    },
+    {
+      questionText: 'What does the LogQL query {app="api"} |= "timeout" return?',
+      options: [
+        'All logs with a label named "timeout"',
+        'Only streams whose app label contains "timeout"',
+        'Lines from streams labeled app="api" whose text contains "timeout"',
+        'A count of all timeouts across every application',
+      ],
+      correctOptionIndex: 2,
+      explanation: "The selector matches streams by app label, and the line filter keeps entries containing the substring.",
+      difficulty: "intermediate",
+    },
+    {
+      questionText: "Where should you start in Grafana to run an ad hoc LogQL query during an incident?",
+      options: ["User preferences", "Dashboard permissions", "Data source provisioning", "Explore"],
+      correctOptionIndex: 3,
+      explanation: "Explore lets you select the Loki data source, set a time range, and refine queries interactively.",
+      difficulty: "beginner",
+    },
+    {
+      questionText: "How should you store a request ID that is unique for nearly every request?",
+      options: [
+        "Keep it in structured metadata or the log body",
+        "Use it as a stream label on every log line",
+        "Put it in the service name label",
+        "Create a separate data source for each request ID",
+      ],
+      correctOptionIndex: 0,
+      explanation: "A unique request ID used as a label would create many streams. Structured metadata or the log body keeps it available for investigation without increasing stream cardinality.",
+      difficulty: "intermediate",
+    },
+    {
+      questionText: "Which Loki setting controls how long raw logs are kept?",
+      options: ["Grafana's dashboard refresh interval", "The log retention policy", "The maximum lines displayed in Explore", "The LogQL line filter"],
+      correctOptionIndex: 1,
+      explanation: "Retention determines when stored logs expire. Grafana's query and display settings only affect what you see.",
+      difficulty: "beginner",
+    },
+  ],
+};
+
+export async function ensureGrafanaLokiQuiz(): Promise<void> {
+  const { questions, ...bankFields } = grafanaLokiQuiz;
+  if (await QuizBankModel.exists({ canonicalId: bankFields.canonicalId })) return;
+
+  // Stable IDs let concurrent starts and retries complete the same seed.
+  const idPrefix = "6b20e574dbea65283cbd58";
+  const bankId = new Types.ObjectId(`${idPrefix}00`);
+  const now = new Date();
+  await QuizQuestionModel.bulkWrite(
+    questions.map((question, index) => ({
+      updateOne: {
+        filter: {
+          _id: new Types.ObjectId(`${idPrefix}${(index + 1).toString(16).padStart(2, "0")}`),
+        },
+        update: {
+          $setOnInsert: {
+            ...question,
+            quizBankId: bankId,
+            canonicalId: bankFields.canonicalId,
+            order: index + 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        upsert: true,
+        timestamps: false,
+      },
+    })),
+  );
+
+  // Publish the bank only after all its questions are available.
+  await QuizBankModel.updateOne(
+    { _id: bankId },
+    { $setOnInsert: { ...bankFields, isActive: true, createdAt: now, updatedAt: now } },
+    { upsert: true, timestamps: false },
+  );
+}
+
 export async function seedQuizBanks(): Promise<void> {
   for (const bankData of CANONICAL_QUIZ_BANKS) {
     const { questions, ...bankFields } = bankData;
@@ -519,8 +616,10 @@ export async function seedQuizBanks(): Promise<void> {
     await QuizQuestionModel.insertMany(questionDocs);
   }
 
+  await ensureGrafanaLokiQuiz();
+
   logger.info(
-    { bankCount: CANONICAL_QUIZ_BANKS.length },
+    { bankCount: CANONICAL_QUIZ_BANKS.length + 1 },
     "Quiz banks & questions seeded successfully",
   );
 }

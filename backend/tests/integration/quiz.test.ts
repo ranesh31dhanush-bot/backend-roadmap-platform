@@ -4,7 +4,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import { createApp } from "../../src/app.js";
 import { connectDatabase, disconnectDatabase } from "../../src/config/database.js";
 import { seedCurriculum } from "../../src/seeds/seedCurriculum.js";
-import { seedQuizBanks } from "../../src/seeds/seedQuizBanks.js";
+import { ensureGrafanaLokiQuiz, seedQuizBanks } from "../../src/seeds/seedQuizBanks.js";
 import { QuizBankModel } from "../../src/models/quizBank.model.js";
 import { QuizQuestionModel } from "../../src/models/quizQuestion.model.js";
 
@@ -85,6 +85,29 @@ describe("Zero-Knowledge Quizzes & Assessment Engine Integration Tests", () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.canonicalId).toBe("p1-w1-d1");
     expect(res.body.data.tier).toBe("daily");
+  });
+
+  it("installs the Grafana and Loki quiz once and lets a learner start it", async () => {
+    const canonicalId = "p3-w7-d4";
+    await QuizBankModel.deleteOne({ canonicalId });
+    await QuizQuestionModel.deleteMany({ canonicalId });
+
+    await Promise.all([ensureGrafanaLokiQuiz(), ensureGrafanaLokiQuiz()]);
+    expect(await QuizBankModel.countDocuments({ canonicalId })).toBe(1);
+
+    const details = await request(app)
+      .get(`/api/v1/quizzes/canonical/${canonicalId}`)
+      .set("Cookie", cookiesA);
+    expect(details.status).toBe(200);
+    expect(details.body.data).toMatchObject({ canonicalId, tier: "daily", questionCount: 5 });
+
+    const start = await request(app)
+      .post(`/api/v1/quizzes/${details.body.data.id}/start`)
+      .set("Cookie", cookiesA)
+      .set("x-csrf-token", csrfTokenA);
+    expect(start.status).toBe(200);
+    expect(start.body.data.questions).toHaveLength(5);
+    expect(start.body.data.questions[0]).not.toHaveProperty("correctOptionIndex");
   });
 
   it("GET /api/v1/quizzes/banks rejects unauthenticated requests with 401", async () => {
