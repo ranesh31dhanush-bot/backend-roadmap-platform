@@ -4,7 +4,8 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import { createApp } from "../../src/app.js";
 import { connectDatabase, disconnectDatabase } from "../../src/config/database.js";
 import { seedCurriculum } from "../../src/seeds/seedCurriculum.js";
-import { ensureGrafanaLokiQuiz, seedQuizBanks } from "../../src/seeds/seedQuizBanks.js";
+import { ensureProductionGradeQuizzes, seedQuizBanks } from "../../src/seeds/seedQuizBanks.js";
+import curriculum from "../../src/seeds/curriculum_canonical_v1.json";
 import { QuizBankModel } from "../../src/models/quizBank.model.js";
 import { QuizQuestionModel } from "../../src/models/quizQuestion.model.js";
 
@@ -87,27 +88,47 @@ describe("Zero-Knowledge Quizzes & Assessment Engine Integration Tests", () => {
     expect(res.body.data.tier).toBe("daily");
   });
 
-  it("installs the Grafana and Loki quiz once and lets a learner start it", async () => {
-    const canonicalId = "p3-w7-d4";
-    await QuizBankModel.deleteOne({ canonicalId });
-    await QuizQuestionModel.deleteMany({ canonicalId });
+  it("backfills every Production Grade day and the certification exam on an existing database", async () => {
+    const grafanaQuiz = await QuizBankModel.findOne({ canonicalId: "p3-w7-d4" }).orFail();
+    const grafanaQuestionIds = await QuizQuestionModel.distinct("_id", { quizBankId: grafanaQuiz._id });
+    const missingPhaseThreeBanks = { phaseNumber: 3, _id: { $ne: grafanaQuiz._id } };
+    const removedIds = await QuizBankModel.distinct("_id", missingPhaseThreeBanks);
+    await QuizBankModel.deleteMany(missingPhaseThreeBanks);
+    await QuizQuestionModel.deleteMany({ quizBankId: { $in: removedIds } });
 
-    await Promise.all([ensureGrafanaLokiQuiz(), ensureGrafanaLokiQuiz()]);
-    expect(await QuizBankModel.countDocuments({ canonicalId })).toBe(1);
+    await Promise.all([ensureProductionGradeQuizzes(), ensureProductionGradeQuizzes()]);
+    const phaseThreeDays = curriculum.filter((day) => day.phaseNumber === 3);
+    expect(await QuizBankModel.countDocuments({ phaseNumber: 3 })).toBe(phaseThreeDays.length + 1);
+    expect(await QuizQuestionModel.distinct("_id", { quizBankId: grafanaQuiz._id })).toEqual(grafanaQuestionIds);
 
-    const details = await request(app)
-      .get(`/api/v1/quizzes/canonical/${canonicalId}`)
-      .set("Cookie", cookiesA);
-    expect(details.status).toBe(200);
-    expect(details.body.data).toMatchObject({ canonicalId, tier: "daily", questionCount: 5 });
+    for (const day of phaseThreeDays) {
+      const details = await request(app)
+        .get(`/api/v1/quizzes/canonical/${day.canonicalDayId}`)
+        .set("Cookie", cookiesA);
+      expect(details.status, day.canonicalDayId).toBe(200);
+      expect(details.body.data).toMatchObject({
+        canonicalId: day.canonicalDayId,
+        tier: "daily",
+        questionCount: day.canonicalDayId === "p3-w7-d4" ? 5 : 4,
+      });
+    }
 
-    const start = await request(app)
-      .post(`/api/v1/quizzes/${details.body.data.id}/start`)
-      .set("Cookie", cookiesA)
-      .set("x-csrf-token", csrfTokenA);
-    expect(start.status).toBe(200);
-    expect(start.body.data.questions).toHaveLength(5);
-    expect(start.body.data.questions[0]).not.toHaveProperty("correctOptionIndex");
+    for (const canonicalId of ["p3-w7-d4", "p3-w100-d5", "p3-w202-d7", "phase-3"]) {
+      const details = await request(app)
+        .get(`/api/v1/quizzes/canonical/${canonicalId}`)
+        .set("Cookie", cookiesA);
+      expect(details.status, canonicalId).toBe(200);
+      if (canonicalId === "phase-3") {
+        expect(details.body.data).toMatchObject({ tier: "phase_exam", questionCount: 15 });
+      }
+      const start = await request(app)
+        .post(`/api/v1/quizzes/${details.body.data.id}/start`)
+        .set("Cookie", cookiesA)
+        .set("x-csrf-token", csrfTokenA);
+      expect(start.status, canonicalId).toBe(200);
+      expect(start.body.data.questions).toHaveLength(details.body.data.questionCount);
+      expect(start.body.data.questions[0]).not.toHaveProperty("correctOptionIndex");
+    }
   });
 
   it("GET /api/v1/quizzes/banks rejects unauthenticated requests with 401", async () => {

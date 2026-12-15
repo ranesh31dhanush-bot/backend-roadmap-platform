@@ -2,7 +2,7 @@ import http from "node:http";
 import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { connectDatabase, disconnectDatabase } from "./config/database.js";
-import { ensureGrafanaLokiQuiz } from "./seeds/seedQuizBanks.js";
+import { ensureProductionGradeQuizzes } from "./seeds/seedQuizBanks.js";
 import { logger } from "./utils/logger.js";
 
 async function bootstrap(): Promise<void> {
@@ -10,7 +10,7 @@ async function bootstrap(): Promise<void> {
     // 1. Connect to Database
     logger.info("Initializing database connection...");
     await connectDatabase();
-    await ensureGrafanaLokiQuiz();
+    await ensureProductionGradeQuizzes();
 
     // 2. Create Express App
     const app = createApp();

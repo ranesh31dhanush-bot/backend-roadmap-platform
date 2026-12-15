@@ -44,7 +44,8 @@ export default function DailyLearningWorkspacePage() {
 
   // Quiz Modal State
   const [isQuizModalOpen, setIsQuizModalOpen] = useState<boolean>(false);
-  const [dayQuizBank, setDayQuizBank] = useState<QuizBankDTO | null>(null);
+  const [quizBank, setDayQuizBank] = useState<QuizBankDTO | null>(null);
+  const dayQuizBank = quizBank?.canonicalId === currentDay?.canonicalDayId ? quizBank : null;
 
   // Load Roadmap & Progress Summary
   useEffect(() => {
@@ -119,13 +120,11 @@ export default function DailyLearningWorkspacePage() {
 
   // Navigate to specific canonical day
   const navigateToDay = useCallback(
-    async (targetCanonicalId: string) => {
+    (targetCanonicalId: string) => {
       const found = dayList.find((d) => d.canonicalDayId === targetCanonicalId);
       if (found) {
         setCurrentDay(found);
         router.push(`/workspace?day=${targetCanonicalId}`, { scroll: false });
-        const quiz = await fetchQuizByCanonicalId(targetCanonicalId);
-        setDayQuizBank(quiz);
       }
     },
     [dayList, router],
@@ -474,7 +473,7 @@ export default function DailyLearningWorkspacePage() {
                     onClick={() => setIsQuizModalOpen(true)}
                     className="px-3 py-1.5 rounded bg-[#21262d] text-white font-bold border border-[#30363d] hover:bg-[#30363d]"
                   >
-                    🧠 Take Quiz ({dayQuizBank.highScore !== undefined ? `${dayQuizBank.highScore}%` : "5 Qs"})
+                    🧠 Take Quiz ({dayQuizBank.highScore !== undefined ? `${dayQuizBank.highScore}%` : `${dayQuizBank.questionCount} Qs`})
                   </button>
                 )}
                 {nextDay && (

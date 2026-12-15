@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { Types } from "mongoose";
 import { QuizBankModel } from "../models/quizBank.model.js";
 import { QuizQuestionModel } from "../models/quizQuestion.model.js";
 import { logger } from "../utils/logger.js";
+import curriculum from "./curriculum_canonical_v1.json";
+import { productionGradeQuestions } from "./productionGradeQuestions.js";
 
 interface SeedQuizBankData {
   slug: string;
@@ -550,16 +553,87 @@ const grafanaLokiQuiz: SeedQuizBankData = {
   ],
 };
 
-export async function ensureGrafanaLokiQuiz(): Promise<void> {
-  const { questions, ...bankFields } = grafanaLokiQuiz;
-  if (await QuizBankModel.exists({ canonicalId: bankFields.canonicalId })) return;
+function buildProductionGradeBanks(): SeedQuizBankData[] {
+  const days = curriculum.filter((day) => day.phaseNumber === 3);
+  const dailyBanks = days.filter((day) => !day.isRestDay).map((day): SeedQuizBankData => {
+    if (day.canonicalDayId === grafanaLokiQuiz.canonicalId) return grafanaLokiQuiz;
 
-  // Stable IDs let concurrent starts and retries complete the same seed.
-  const idPrefix = "6b20e574dbea65283cbd58";
-  const bankId = new Types.ObjectId(`${idPrefix}00`);
+    const questions = productionGradeQuestions[day.canonicalDayId];
+    if (!questions?.length) {
+      throw new Error(`Missing Production Grade questions for ${day.canonicalDayId}`);
+    }
+
+    return {
+      slug: `${day.canonicalDayId}-quiz`,
+      title: `Daily Quiz: ${day.title}`,
+      description: day.description,
+      tier: "daily",
+      canonicalId: day.canonicalDayId,
+      phaseNumber: 3,
+      durationMinutes: 10,
+      passThresholdPercentage: 75,
+      questions: questions.map(([questionText, correct, distractors, explanation], index) => {
+        const options = [...distractors];
+        const correctOptionIndex = (day.globalDayNumber + index) % (options.length + 1);
+        options.splice(correctOptionIndex, 0, correct);
+        return { questionText, options, correctOptionIndex, explanation, difficulty: "intermediate" };
+      }),
+    };
+  });
+
+  const questionsByDay = new Map(dailyBanks.map((bank) => [bank.canonicalId, bank.questions]));
+  const reviewBanks = days.filter((day) => day.isRestDay).map((day): SeedQuizBankData => {
+    const earlierDays = days.filter((candidate) =>
+      candidate.weekNumber === day.weekNumber && candidate.dayNumberInWeek < day.dayNumberInWeek,
+    );
+    return {
+      slug: `${day.canonicalDayId}-quiz`,
+      title: `Review Quiz: ${day.weekTitle}`,
+      description: "Review the lessons covered earlier this week.",
+      tier: "daily",
+      canonicalId: day.canonicalDayId,
+      phaseNumber: 3,
+      durationMinutes: 10,
+      passThresholdPercentage: 75,
+      questions: earlierDays.flatMap((candidate) => questionsByDay.get(candidate.canonicalDayId)?.slice(1, 2) ?? []),
+    };
+  });
+
+  const exam: SeedQuizBankData = {
+    slug: "phase-3-certification-exam",
+    title: "Phase 3 Certification Exam: Production Grade",
+    description: "Review deployment, observability, AWS, application security, and infrastructure as code.",
+    tier: "phase_exam",
+    canonicalId: "phase-3",
+    phaseNumber: 3,
+    durationMinutes: 30,
+    passThresholdPercentage: 75,
+    questions: days
+      .filter((day) => [1, 3, 7].includes(day.dayNumberInWeek))
+      .flatMap((day) => questionsByDay.get(day.canonicalDayId)?.slice(2, 3) ?? []),
+  };
+
+  return [...dailyBanks, ...reviewBanks, exam];
+}
+
+export async function ensureProductionGradeQuizzes(): Promise<void> {
+  const banks = buildProductionGradeBanks();
+  const canonicalIds = banks.map((bank) => bank.canonicalId);
+  const existingIds = new Set(await QuizBankModel.distinct("canonicalId", { canonicalId: { $in: canonicalIds } }));
+  const missingBanks = banks.filter((bank) => !existingIds.has(bank.canonicalId));
+  if (missingBanks.length === 0) return;
+
+  // Keep the original Grafana + Loki IDs and use stable IDs for concurrent starts and retries.
+  const seeds = missingBanks.map(({ questions, ...bankFields }) => {
+    const idPrefix = bankFields.canonicalId === grafanaLokiQuiz.canonicalId
+      ? "6b20e574dbea65283cbd58"
+      : createHash("sha256").update(`production-grade-quiz:${bankFields.canonicalId}`).digest("hex").slice(0, 22);
+    return { questions, bankFields, idPrefix, bankId: new Types.ObjectId(`${idPrefix}00`) };
+  });
+
   const now = new Date();
   await QuizQuestionModel.bulkWrite(
-    questions.map((question, index) => ({
+    seeds.flatMap(({ questions, bankFields, idPrefix, bankId }) => questions.map((question, index) => ({
       updateOne: {
         filter: {
           _id: new Types.ObjectId(`${idPrefix}${(index + 1).toString(16).padStart(2, "0")}`),
@@ -577,15 +651,21 @@ export async function ensureGrafanaLokiQuiz(): Promise<void> {
         upsert: true,
         timestamps: false,
       },
-    })),
+    }))),
   );
 
-  // Publish the bank only after all its questions are available.
-  await QuizBankModel.updateOne(
-    { _id: bankId },
-    { $setOnInsert: { ...bankFields, isActive: true, createdAt: now, updatedAt: now } },
-    { upsert: true, timestamps: false },
+  // Publish the banks only after their questions are available.
+  await QuizBankModel.bulkWrite(
+    seeds.map(({ bankFields, bankId }) => ({
+      updateOne: {
+        filter: { _id: bankId },
+        update: { $setOnInsert: { ...bankFields, isActive: true, createdAt: now, updatedAt: now } },
+        upsert: true,
+        timestamps: false,
+      },
+    })),
   );
+  logger.info({ bankCount: missingBanks.length }, "Production Grade quiz banks installed");
 }
 
 export async function seedQuizBanks(): Promise<void> {
@@ -616,10 +696,10 @@ export async function seedQuizBanks(): Promise<void> {
     await QuizQuestionModel.insertMany(questionDocs);
   }
 
-  await ensureGrafanaLokiQuiz();
+  await ensureProductionGradeQuizzes();
 
   logger.info(
-    { bankCount: CANONICAL_QUIZ_BANKS.length + 1 },
+    { bankCount: CANONICAL_QUIZ_BANKS.length },
     "Quiz banks & questions seeded successfully",
   );
 }
